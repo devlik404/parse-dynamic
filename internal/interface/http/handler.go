@@ -36,21 +36,18 @@ func (h *Handler) Parse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.RuleID == "" || req.FilePath == "" {
-		http.Error(w, "rule_id and file_path are required", http.StatusBadRequest)
-		return
-	}
-
-	// set runtime config
-	h.ParseUseCase.MaxErrorCount = req.MaxErrorCount
-	h.ParseUseCase.SkipEmptyLine = req.SkipEmptyLine
-
 	// execute use case
-	if err := h.ParseUseCase.Execute(req.RuleID, req.FilePath); err != nil {
+	summary, err := h.ParseUseCase.Execute(r.Context(), req.command())
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"status":"SUCCESS"}`))
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"request_id": req.RequestID,
+		"status":     "SUCCESS",
+		"summary":    summary,
+	})
 }

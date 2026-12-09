@@ -5,9 +5,9 @@ import (
 	"net/http"
 
 	"parser-engine/internal/application/usecase"
-	"parser-engine/internal/domain/rule"
 	"parser-engine/internal/infrastructure/config"
 	"parser-engine/internal/infrastructure/emitter/sqlserver"
+	minioclient "parser-engine/internal/infrastructure/objectstore/minio"
 	sqlserverinfra "parser-engine/internal/infrastructure/persistence/sqlserver"
 	httpiface "parser-engine/internal/interface/http"
 	"parser-engine/pkg/logger"
@@ -18,7 +18,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-
 	logg := logger.InitLogger(logger.Level(cfg.LogLevel))
 	logg.Info("parser-engine starting")
 
@@ -35,24 +34,41 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer db.Close()
 
 	// =====================================================
 	// Rule Repository (SQL Server ONLY)
 	// =====================================================
-	var ruleRepo rule.Repository
-	ruleRepo = sqlserverinfra.NewRuleRepository(db)
+	ruleRepo := sqlserverinfra.NewRuleRepository(db)
+	loadRuleUC := usecase.NewLoadRuleUseCase(ruleRepo)
+	objectStore, err := minioclient.New(cfg.MinIO.BaseURL, cfg.MinIO.BucketName, cfg.MinIO.ConnectTimeout)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	ruleSvc := rule.NewService()
-
-	loadRuleUC := usecase.NewLoadRuleUseCase(ruleRepo, ruleSvc)
-
-	recordEmitter := sqlserver.NewEmitter(db)
+	configuredTargets := make(map[string]sqlserver.TargetConnectionConfig, len(cfg.TargetDBs))
+	for key, targetCfg := range cfg.TargetDBs {
+		configuredTargets[key] = sqlserver.TargetConnectionConfig{
+			Host: targetCfg.Host, Port: targetCfg.Port, User: targetCfg.User,
+			Password: targetCfg.Password, Database: targetCfg.Name,
+		}
+	}
+	dynamicTarget := sqlserver.NewDynamicTarget(
+		sqlserver.TargetConnectionConfig{
+			Host: cfg.DB.Host, Port: cfg.DB.Port, User: cfg.DB.User,
+			Password: cfg.DB.Password, Database: cfg.DB.Name,
+		},
+		configuredTargets,
+	)
+	defer dynamicTarget.Close()
 
 	parseUC := &usecase.ParseFileUseCase{
 		LoadRuleUC:    loadRuleUC,
-		Emitter:       recordEmitter,
+		ObjectStore:   objectStore,
+		Target:        dynamicTarget,
 		MaxErrorCount: cfg.MaxErrorCount,
 		SkipEmptyLine: cfg.SkipEmptyLine,
+		MaxLineBytes:  cfg.MaxLineBytes,
 	}
 
 	// =====================================================

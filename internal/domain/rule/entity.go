@@ -1,5 +1,15 @@
 package rule
 
+// ParseRule is the active, minimal file-format configuration.
+type ParseRule struct {
+	ID             string
+	HasHeader      bool
+	Delimiter      string
+	BodyPrefix     string
+	DataStartIndex int
+	Active         bool
+}
+
 /*
 ====================================================
 RULE VERSION (ROOT AGGREGATE)

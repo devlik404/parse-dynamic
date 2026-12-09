@@ -35,6 +35,7 @@ go.work.sum
 # Dependency cache
 # =====================
 vendor/
+.gocache/
 
 # =====================
 # Logs

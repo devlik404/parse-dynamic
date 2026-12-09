@@ -1,0 +1,207 @@
+package usecase
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/golang-sql/civil"
+
+	"parser-engine/internal/application/port"
+	"parser-engine/internal/domain/rule"
+)
+
+type fakeRuleRepository struct{ value *rule.ParseRule }
+
+func (f fakeRuleRepository) GetActiveRule(string) (*rule.ParseRule, error) { return f.value, nil }
+
+type fakeObjectStore struct{ data string }
+
+func (f fakeObjectStore) OpenObject(context.Context, string, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(f.data)), nil
+}
+
+type fakeDynamicTarget struct{ tx *fakeTargetTransaction }
+
+func (f fakeDynamicTarget) EnsureTable(context.Context, port.TargetTable, []port.ColumnMapping, port.SystemColumns) error {
+	return nil
+}
+func (f fakeDynamicTarget) Begin(context.Context, port.TargetTable, []port.ColumnMapping, port.SystemColumns) (port.TargetTransaction, error) {
+	return f.tx, nil
+}
+
+type fakeTargetTransaction struct {
+	rows       []map[string]interface{}
+	committed  bool
+	rolledBack bool
+}
+
+func (f *fakeTargetTransaction) Insert(_ context.Context, values map[string]interface{}) error {
+	copy := make(map[string]interface{}, len(values))
+	for key, value := range values {
+		copy[key] = value
+	}
+	f.rows = append(f.rows, copy)
+	return nil
+}
+func (f *fakeTargetTransaction) Commit() error   { f.committed = true; return nil }
+func (f *fakeTargetTransaction) Rollback() error { f.rolledBack = true; return nil }
+
+func intPointer(value int) *int { return &value }
+
+func TestParseNoHeaderQRISTAP(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "QRIS_TAP", Delimiter: "|", BodyPrefix: "DH", DataStartIndex: 1, Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "RH|ignored\nDH|TERM01|20261208|153045|10000\nRT|ignored\n"},
+		Target:      fakeDynamicTarget{tx: tx}, SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	command := ParseCommand{
+		RequestID: "request-1", RuleID: "QRIS_TAP", MinioPath: "path", FileName: "file.txt", FileDate: "2026-12-08",
+		Target:        port.TargetTable{ConnectionKey: "RECON", Schema: "dbo", Table: "target"},
+		SystemColumns: port.SystemColumns{FileName: "FileName", FileDate: "FileDate"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), TargetColumn: "terminal_id", DataType: "string"},
+			{SourceIndex: intPointer(1), TargetColumn: "transaction_date", DataType: "date", SourceFormat: "yyyyMMdd"},
+			{SourceIndex: intPointer(2), TargetColumn: "transaction_time", DataType: "time", SourceFormat: "HHmmss"},
+			{SourceIndex: intPointer(3), TargetColumn: "transaction_amount", DataType: "decimal", SourceScale: 2},
+		},
+	}
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 1 || summary.SkippedRows != 2 || !tx.committed || tx.rolledBack {
+		t.Fatalf("unexpected result: summary=%+v tx=%+v", summary, tx)
+	}
+	if got := tx.rows[0]["transaction_amount"]; got != "100.00" {
+		t.Fatalf("transaction_amount = %v, want 100.00", got)
+	}
+	if tx.rows[0]["FileName"] != "file.txt" || tx.rows[0]["FileDate"] != "2026-12-08" {
+		t.Fatalf("system columns = %+v", tx.rows[0])
+	}
+}
+
+func TestParseFindsHeaderFromMapping(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "HEADER", HasHeader: true, Delimiter: "|", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "report title\nNAME|CODE\nBudi|C01\n"},
+		Target:      fakeDynamicTarget{tx: tx}, SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	command := ParseCommand{
+		RequestID: "request-2", RuleID: "HEADER", MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{ConnectionKey: "REPORTING", Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceHeader: "CODE", TargetColumn: "code", DataType: "string"},
+			{SourceHeader: "NAME", TargetColumn: "name", DataType: "string"},
+		},
+	}
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 1 || tx.rows[0]["code"] != "C01" || tx.rows[0]["name"] != "Budi" {
+		t.Fatalf("unexpected result: summary=%+v rows=%+v", summary, tx.rows)
+	}
+}
+
+func TestParseWhitespaceInfersMissingNullableField(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "SPACE", HasHeader: true, Delimiter: " ", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "NOMOR CHANNEL KODE\nREFERENSI TYPE BANK\n123456789012       008\n123456789013 EDC\nTOTAL TRANSAKSI = 2\n"},
+		Target:      fakeDynamicTarget{tx: tx}, SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	command := ParseCommand{
+		RequestID: "request-3", RuleID: "SPACE", MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), SourceLength: 12, TargetColumn: "reference_number", DataType: "integer"},
+			{SourceIndex: intPointer(1), SourceLength: 3, SourcePattern: "huruf=3", TargetColumn: "channel_type", DataType: "string", Nullable: true},
+			{SourceIndex: intPointer(2), SourceLength: 3, SourcePattern: "angka=3", TargetColumn: "bank_code", DataType: "string", Nullable: true},
+		},
+	}
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 2 || summary.SkippedRows != 3 || summary.ErrorRows != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if tx.rows[0]["channel_type"] != nil || tx.rows[0]["bank_code"] != "008" {
+		t.Fatalf("row = %+v", tx.rows[0])
+	}
+	if tx.rows[1]["channel_type"] != "EDC" || tx.rows[1]["bank_code"] != nil {
+		t.Fatalf("row = %+v", tx.rows[1])
+	}
+}
+
+func TestCastDynamicDecimalRemovesThousandsSeparator(t *testing.T) {
+	value, err := castDynamic("100,000", port.ColumnMapping{DataType: "decimal"})
+	if err != nil {
+		t.Fatalf("castDynamic() error = %v", err)
+	}
+	if value != "100000" {
+		t.Fatalf("castDynamic() = %v, want 100000", value)
+	}
+}
+
+func TestCastDynamicTimeUsesSQLServerTimeType(t *testing.T) {
+	value, err := castDynamic("165733", port.ColumnMapping{DataType: "time", SourceFormat: "HHmmss"})
+	if err != nil {
+		t.Fatalf("castDynamic() error = %v", err)
+	}
+	parsed, ok := value.(civil.Time)
+	if !ok {
+		t.Fatalf("castDynamic() type = %T, want civil.Time", value)
+	}
+	if parsed.Hour != 16 || parsed.Minute != 57 || parsed.Second != 33 {
+		t.Fatalf("castDynamic() = %+v, want 16:57:33", parsed)
+	}
+}
+
+func TestParseSemicolon26Fields(t *testing.T) {
+	line := "0210;231000;61;000000;0451000081382703475;260901;113749;001055125314;500352550994;BRI;BSM;memet2024                               ;99000000002;260901;113750;360;1000000;0000000081709604;260907;3;6012;0;0;0;0;1000000\n"
+	parseRule := &rule.ParseRule{ID: "SEMICOLON_26_FIELDS", Delimiter: ";", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: line}, Target: fakeDynamicTarget{tx: tx},
+		SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	lengths := []int{4, 6, 2, 6, 19, 6, 6, 12, 12, 3, 3, 0, 11, 6, 6, 3, 0, 16, 6, 1, 4, 0, 0, 0, 0, 0}
+	patterns := []string{"angka=4", "angka=6", "angka=2", "angka=6", "angka=19", "angka=6", "angka=6", "angka=12", "angka=12", "huruf=3", "huruf=3", "", "angka=11", "angka=6", "angka=6", "angka=3", "", "angka=16", "angka=6", "angka=1", "angka=4", "", "", "", "", ""}
+	columns := make([]port.ColumnMapping, 26)
+	for index := range columns {
+		columns[index] = port.ColumnMapping{
+			SourceIndex: intPointer(index), SourceLength: lengths[index], SourcePattern: patterns[index],
+			TargetColumn: fmt.Sprintf("FIELD_%02d", index+1), DataType: "string", Nullable: true,
+		}
+	}
+	for _, index := range []int{5, 13, 18} {
+		columns[index].DataType, columns[index].SourceFormat = "date", "yyMMdd"
+	}
+	for _, index := range []int{6, 14} {
+		columns[index].DataType, columns[index].SourceFormat = "time", "HHmmss"
+	}
+	for _, index := range []int{16, 21, 22, 23, 24, 25} {
+		columns[index].DataType = "decimal"
+	}
+	command := ParseCommand{
+		RequestID: "request-26", RuleID: parseRule.ID, MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"}, Columns: columns,
+	}
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 1 || summary.SkippedRows != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}

@@ -1,0 +1,2 @@
+DELETE FROM dbo.parse_rule
+WHERE rule_id = N'CUSTOMER_IMPORT_WITH_HEADER';

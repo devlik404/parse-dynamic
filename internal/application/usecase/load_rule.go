@@ -24,38 +24,34 @@ Tidak:
 
 type LoadRuleUseCase struct {
 	RuleRepo rule.Repository
-	RuleSvc  *rule.Service
 }
 
 // NewLoadRuleUseCase
 func NewLoadRuleUseCase(
 	repo rule.Repository,
-	svc *rule.Service,
 ) *LoadRuleUseCase {
 	return &LoadRuleUseCase{
 		RuleRepo: repo,
-		RuleSvc:  svc,
 	}
 }
 
 // Execute
 // -------
 // Load + validate rule berdasarkan ruleID
-func (uc *LoadRuleUseCase) Execute(ruleID string) (*rule.RuleVersion, error) {
+func (uc *LoadRuleUseCase) Execute(ruleID string) (*rule.ParseRule, error) {
 	if ruleID == "" {
 		return nil, fmt.Errorf("ruleID is empty")
 	}
 
 	// 1️⃣ Load rule dari repository (DB ParamDynamic)
-	ruleVer, err := uc.RuleRepo.GetActiveRuleVersion(ruleID)
+	parseRule, err := uc.RuleRepo.GetActiveRule(ruleID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load rule [%s]: %w", ruleID, err)
 	}
 
-	// 2️⃣ Validasi rule (domain service)
-	if err := uc.RuleSvc.Validate(ruleVer); err != nil {
-		return nil, fmt.Errorf("invalid rule [%s]: %w", ruleID, err)
+	if parseRule.ID == "" || parseRule.Delimiter == "" || parseRule.DataStartIndex < 0 || !parseRule.Active {
+		return nil, fmt.Errorf("invalid rule [%s]", ruleID)
 	}
 
-	return ruleVer, nil
+	return parseRule, nil
 }

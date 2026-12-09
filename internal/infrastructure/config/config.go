@@ -4,6 +4,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -16,9 +17,18 @@ type Config struct {
 	MaxErrorCount int
 	SkipEmptyLine bool
 
-	LogLevel string
+	LogLevel     string
+	MinIO        MinIOConfig
+	MaxLineBytes int
 
-	DB DBConfig
+	DB        DBConfig
+	TargetDBs map[string]DBConfig
+}
+
+type MinIOConfig struct {
+	BaseURL        string
+	BucketName     string
+	ConnectTimeout time.Duration
 }
 
 type DBConfig struct {
@@ -42,16 +52,54 @@ func LoadConfig() (*Config, error) {
 		LogLevel:      getEnv("LOG_LEVEL", "INFO"),
 		MaxErrorCount: getEnvAsInt("MAX_ERROR_COUNT", 0),
 		SkipEmptyLine: getEnvAsBool("SKIP_EMPTY_LINE", true),
-		DB: DBConfig{
-			Host:     getEnv("DB_HOST", ""),
-			Port:     getEnvAsInt("DB_PORT", 1433),
-			User:     getEnv("DB_USER", ""),
-			Password: getEnv("DB_PASSWORD", ""),
-			Name:     getEnv("DB_NAME", ""),
+		MaxLineBytes:  getEnvAsInt("FILE_PROCESSING_MAX_LINE_BYTES", 10*1024*1024),
+		MinIO: MinIOConfig{
+			BaseURL:        getEnv("MINIO_BASE_URL", ""),
+			BucketName:     getEnv("MINIO_BUCKET_NAME", ""),
+			ConnectTimeout: getEnvAsDuration("MINIO_CONNECT_TIMEOUT", 30*time.Second),
 		},
+		DB: DBConfig{
+			Host:     getEnv("RULE_DB_HOST", getEnv("DB_HOST", "")),
+			Port:     getEnvAsInt("RULE_DB_PORT", getEnvAsInt("DB_PORT", 1433)),
+			User:     getEnv("RULE_DB_USER", getEnv("DB_USER", "")),
+			Password: getEnv("RULE_DB_PASSWORD", getEnv("DB_PASSWORD", "")),
+			Name:     getEnv("RULE_DB_NAME", getEnv("DB_NAME", "")),
+		},
+		TargetDBs: loadTargetDBs(),
 	}
 
 	return cfg, nil
+}
+
+func loadTargetDBs() map[string]DBConfig {
+	result := make(map[string]DBConfig)
+	for _, rawKey := range strings.Split(getEnv("TARGET_CONNECTION_KEYS", ""), ",") {
+		key := strings.ToUpper(strings.TrimSpace(rawKey))
+		if key == "" {
+			continue
+		}
+		prefix := "TARGET_" + key + "_"
+		result[key] = DBConfig{
+			Host:     getEnv(prefix+"HOST", ""),
+			Port:     getEnvAsInt(prefix+"PORT", 1433),
+			User:     getEnv(prefix+"USER", ""),
+			Password: getEnv(prefix+"PASSWORD", ""),
+			Name:     getEnv(prefix+"DATABASE", ""),
+		}
+	}
+	return result
+}
+
+func getEnvAsDuration(key string, defaultVal time.Duration) time.Duration {
+	val := os.Getenv(key)
+	if val == "" {
+		return defaultVal
+	}
+	d, err := time.ParseDuration(val)
+	if err != nil || d <= 0 {
+		return defaultVal
+	}
+	return d
 }
 
 // =========================
