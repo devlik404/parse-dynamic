@@ -32,6 +32,7 @@ type SystemColumns struct {
 type ColumnMapping struct {
 	SourceHeader  string `json:"source_header,omitempty"`
 	SourceIndex   *int   `json:"source_index,omitempty"`
+	SourceJoiner  string `json:"source_joiner,omitempty"`
 	SourceLength  int    `json:"source_length,omitempty"`
 	SourcePattern string `json:"source_pattern,omitempty"`
 	TargetColumn  string `json:"target_column"`
@@ -49,8 +50,9 @@ func (r ParseRequest) command() usecase.ParseCommand {
 	for _, column := range r.Columns {
 		columns = append(columns, port.ColumnMapping{
 			SourceHeader: column.SourceHeader, SourceIndex: column.SourceIndex,
-			SourceLength: column.SourceLength, SourcePattern: column.SourcePattern,
-			TargetColumn: column.TargetColumn, DataType: column.DataType,
+			SourceJoiner: column.SourceJoiner, SourceLength: column.SourceLength,
+			SourcePattern: column.SourcePattern,
+			TargetColumn:  column.TargetColumn, DataType: column.DataType,
 			Length: column.Length, Precision: column.Precision, Scale: column.Scale,
 			SourceFormat: column.SourceFormat, SourceScale: column.SourceScale,
 			Nullable: column.Nullable,

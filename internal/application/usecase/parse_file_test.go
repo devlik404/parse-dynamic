@@ -142,6 +142,122 @@ func TestParseWhitespaceInfersMissingNullableField(t *testing.T) {
 	}
 }
 
+func TestParseWhitespaceSkipsUnknownTokensWhileMatchingSchemaOrder(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "SPACE_SEQUENCE", Delimiter: " ", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "2005 babi 99 X domba 0092 fuyu\n"},
+		Target:      fakeDynamicTarget{tx: tx}, SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	command := ParseCommand{
+		RequestID: "request-sequence", RuleID: parseRule.ID, MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), SourceLength: 4, SourcePattern: "angka=4", TargetColumn: "A", DataType: "string"},
+			{SourceIndex: intPointer(1), SourceLength: 2, SourcePattern: "angka=2", TargetColumn: "B", DataType: "string"},
+			{SourceIndex: intPointer(2), SourceLength: 1, SourcePattern: "huruf=1", TargetColumn: "C", DataType: "string"},
+			{SourceIndex: intPointer(3), SourceLength: 5, SourcePattern: "huruf=5", TargetColumn: "D", DataType: "string"},
+			{SourceIndex: intPointer(4), SourceLength: 4, SourcePattern: "angka=4", TargetColumn: "E", DataType: "string"},
+			{SourceIndex: intPointer(5), SourceLength: 4, SourcePattern: "huruf=4", TargetColumn: "F", DataType: "string"},
+		},
+	}
+
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 1 || summary.SkippedRows != 0 || summary.ErrorRows != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	want := map[string]interface{}{"A": "2005", "B": "99", "C": "X", "D": "domba", "E": "0092", "F": "fuyu"}
+	for column, expected := range want {
+		if got := tx.rows[0][column]; got != expected {
+			t.Fatalf("row[%s] = %v, want %v; row=%+v", column, got, expected, tx.rows[0])
+		}
+	}
+}
+
+func TestParseWhitespaceFirstFieldMismatchIsOrdinarySkip(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "SPACE_REPORT", Delimiter: " ", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC: NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "NOTE: TRANSACTIONS MARKED WITH A STAR ARE COUNTED BUT NOT ADDED\n" +
+			"ALTATMB2 900276 / 000537\n"},
+		Target: fakeDynamicTarget{tx: tx}, SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	command := ParseCommand{
+		RequestID: "request-report", RuleID: parseRule.ID, MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), SourceLength: 8, SourcePattern: "alfanumerik=8", TargetColumn: "terminal_no", DataType: "string"},
+			{SourceIndex: intPointer(1), SourceLength: 6, SourcePattern: "angka=6", TargetColumn: "trace_acquirer", DataType: "string"},
+			{SourceIndex: intPointer(2), SourceLength: 6, SourcePattern: "angka=6", TargetColumn: "trace_switching", DataType: "string"},
+		},
+	}
+
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 1 || summary.SkippedRows != 1 || summary.FirstSkipReason != "" {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if tx.rows[0]["trace_switching"] != "000537" {
+		t.Fatalf("row = %+v", tx.rows[0])
+	}
+}
+
+func TestParseWhitespaceJoinsTwoSourceIndexesIntoOneColumn(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "SPACE_JOIN", Delimiter: " ", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "ALTATMB2 PMT CA 7807202213060012\n"},
+		Target:      fakeDynamicTarget{tx: tx}, SkipEmptyLine: true, MaxErrorCount: 1,
+	}
+	command := ParseCommand{
+		RequestID: "request-join", RuleID: parseRule.ID, MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), SourceLength: 8, SourcePattern: "alfanumerik=8", TargetColumn: "terminal_no", DataType: "string"},
+			{SourceIndex: intPointer(1), SourceJoiner: "2", SourceLength: 6, SourcePattern: "huruf=6", TargetColumn: "transaction_type", DataType: "string"},
+			{SourceIndex: intPointer(3), SourceLength: 16, SourcePattern: "angka=16", TargetColumn: "destination_account", DataType: "string"},
+		},
+	}
+
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.InsertedRows != 1 || summary.SkippedRows != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if got := tx.rows[0]["transaction_type"]; got != "PMT CA" {
+		t.Fatalf("transaction_type = %v, want PMT CA; row=%+v", got, tx.rows[0])
+	}
+	if got := tx.rows[0]["destination_account"]; got != "7807202213060012" {
+		t.Fatalf("destination_account = %v; row=%+v", got, tx.rows[0])
+	}
+}
+
+func TestValidateCommandRejectsMappedSourceJoinerIndex(t *testing.T) {
+	command := ParseCommand{
+		RequestID: "request-invalid-join", RuleID: "SPACE_JOIN", MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), SourceJoiner: "1", TargetColumn: "combined", DataType: "string"},
+			{SourceIndex: intPointer(1), TargetColumn: "duplicate_part", DataType: "string"},
+		},
+	}
+
+	err := validateCommand(command)
+	if err == nil || !strings.Contains(err.Error(), "source_joiner index 1") {
+		t.Fatalf("validateCommand() error = %v", err)
+	}
+}
+
 func TestCastDynamicDecimalRemovesThousandsSeparator(t *testing.T) {
 	value, err := castDynamic("100,000", port.ColumnMapping{DataType: "decimal"})
 	if err != nil {

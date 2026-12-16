@@ -74,6 +74,42 @@ Object yang dibaca pada contoh tersebut adalah:
 
 `MAX_ERROR_COUNT` dan `SKIP_EMPTY_LINE` selalu diambil dari environment dan tidak diterima melalui payload request.
 
+### Pencocokan delimiter whitespace
+
+Jika nilai `delimiter` pada rule berupa spasi, parser merangkum satu atau lebih
+whitespace menjadi token. `source_index` menentukan urutan schema, bukan posisi
+mutlak token pada baris. Token pertama harus cocok dengan field schema pertama
+agar baris dianggap sebagai body. Setelah itu parser mencari maju untuk setiap
+field dan melewati token asing yang tidak cocok, misalnya `/` pada
+`900276 / 000537`.
+
+Field nullable akan menjadi `NULL` jika token saat ini sudah cocok dengan field
+schema setelahnya. Field required yang tidak ditemukan sampai akhir baris
+membuat baris tersebut di-skip. Baris yang gagal pada field schema pertama,
+seperti judul, header, total, atau `NOTE:`, di-skip tanpa dicatat sebagai
+`first_skip_reason`.
+
+Untuk menggabungkan dua index berurutan ke satu kolom, isi `source_joiner`
+dengan index kedua. Parser menggabungkannya memakai satu spasi. Contoh berikut
+menghasilkan `transaction_type = "PMT CA"`:
+
+```json
+{
+  "source_index": 10,
+  "source_joiner": "11",
+  "source_length": 6,
+  "source_pattern": "huruf=6",
+  "target_column": "transaction_type",
+  "data_type": "string",
+  "length": 6,
+  "nullable": false
+}
+```
+
+Index yang disebut oleh `source_joiner` sudah dikonsumsi oleh kolom tersebut
+dan tidak boleh mempunyai `column_mapping` tersendiri. Mapping berikutnya pada
+contoh dimulai dari `source_index: 12`.
+
 Respons berhasil:
 
 ```json

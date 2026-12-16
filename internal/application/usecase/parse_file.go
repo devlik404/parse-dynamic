@@ -53,6 +53,13 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 	if err != nil {
 		return summary, err
 	}
+	if strings.TrimSpace(parseRule.Delimiter) != "" {
+		for _, column := range command.Columns {
+			if strings.TrimSpace(column.SourceJoiner) != "" {
+				return summary, fmt.Errorf("source_joiner is supported only for whitespace delimiter")
+			}
+		}
+	}
 	if uc.ObjectStore == nil || uc.Target == nil {
 		return summary, fmt.Errorf("parser dependencies are not configured")
 	}
@@ -125,22 +132,27 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 		}
 		dataFields := fields[parseRule.DataStartIndex:]
 		var values map[string]interface{}
+		bodyCandidate := true
 		if whitespaceMode && !usesHeaderNames {
-			values, err = mapWhitespaceValues(dataFields, command.Columns)
+			values, bodyCandidate, err = mapWhitespaceValues(dataFields, command.Columns)
 		} else {
 			values, err = mapValues(dataFields, headerIndexes, usesHeaderNames, command.Columns)
 		}
 		if err != nil {
-			if whitespaceMode || skipUntilFirstBody {
+			if whitespaceMode {
 				summary.SkippedRows++
-				// Report headers often contain no delimiter and are expected to be
-				// skipped. Surface diagnostics only for lines that have enough
-				// fields to be plausible body records.
-				candidateFieldCount := len(fields) - parseRule.DataStartIndex
-				if summary.FirstSkipReason == "" && candidateFieldCount >= len(command.Columns) {
+				// A line becomes a body candidate only after its first token matches
+				// the first schema field. Report titles, headers, totals, and notes
+				// therefore remain ordinary skipped lines without a misleading
+				// first_skip_reason.
+				if bodyCandidate && summary.FirstSkipReason == "" {
 					summary.FirstSkipLine = summary.TotalLines
-					summary.FirstSkipReason = fmt.Sprintf("field_count=%d: %v", candidateFieldCount, err)
+					summary.FirstSkipReason = err.Error()
 				}
+				continue
+			}
+			if skipUntilFirstBody {
+				summary.SkippedRows++
 				continue
 			}
 			summary.ErrorRows++
@@ -198,12 +210,25 @@ func validateCommand(command ParseCommand) error {
 		return fmt.Errorf("file_date is required when system file_date column is configured")
 	}
 	seen := make(map[string]struct{}, len(command.Columns))
+	sourceIndexes := make(map[int]string, len(command.Columns))
 	for _, column := range command.Columns {
 		if column.TargetColumn == "" || column.DataType == "" {
 			return fmt.Errorf("target_column and data_type are required")
 		}
 		if column.SourceLength < 0 {
 			return fmt.Errorf("source_length cannot be negative for %s", column.TargetColumn)
+		}
+		if column.SourceIndex != nil {
+			if *column.SourceIndex < 0 {
+				return fmt.Errorf("source_index cannot be negative for %s", column.TargetColumn)
+			}
+			if previous, exists := sourceIndexes[*column.SourceIndex]; exists {
+				return fmt.Errorf("source_index %d is used by both %s and %s", *column.SourceIndex, previous, column.TargetColumn)
+			}
+			sourceIndexes[*column.SourceIndex] = column.TargetColumn
+		}
+		if _, _, err := sourceJoinIndex(column); err != nil {
+			return err
 		}
 		if column.SourcePattern != "" {
 			if _, err := compileSourcePattern(column.SourcePattern); err != nil {
@@ -215,7 +240,34 @@ func validateCommand(command ParseCommand) error {
 		}
 		seen[strings.ToLower(column.TargetColumn)] = struct{}{}
 	}
+	for _, column := range command.Columns {
+		joinIndex, joins, _ := sourceJoinIndex(column)
+		if !joins {
+			continue
+		}
+		if target, exists := sourceIndexes[joinIndex]; exists {
+			return fmt.Errorf("source_joiner index %d for %s is also mapped by %s", joinIndex, column.TargetColumn, target)
+		}
+	}
 	return nil
+}
+
+func sourceJoinIndex(column port.ColumnMapping) (int, bool, error) {
+	raw := strings.TrimSpace(column.SourceJoiner)
+	if raw == "" {
+		return 0, false, nil
+	}
+	if column.SourceIndex == nil {
+		return 0, false, fmt.Errorf("source_index is required when source_joiner is set for %s", column.TargetColumn)
+	}
+	index, err := strconv.Atoi(raw)
+	if err != nil || index < 0 {
+		return 0, false, fmt.Errorf("source_joiner must be a non-negative source index for %s", column.TargetColumn)
+	}
+	if index != *column.SourceIndex+1 {
+		return 0, false, fmt.Errorf("source_joiner for %s must be the next source index %d", column.TargetColumn, *column.SourceIndex+1)
+	}
+	return index, true, nil
 }
 
 func matchHeader(fields []string, columns []port.ColumnMapping) (map[string]int, bool) {
@@ -301,52 +353,97 @@ func mapValues(fields []string, headerIndexes map[string]int, hasHeader bool, co
 	return result, nil
 }
 
-// mapWhitespaceValues aligns collapsed whitespace tokens with the schema.
-// source_length is treated as an exact length so an omitted nullable field can
-// be distinguished from the next field.
-func mapWhitespaceValues(tokens []string, columns []port.ColumnMapping) (map[string]interface{}, error) {
+// mapWhitespaceValues matches collapsed whitespace tokens against the logical
+// schema order. SourceIndex orders schema fields; it is not an absolute raw
+// token position. The first field anchors a body row. After that, unknown
+// tokens are skipped while the parser searches forward for the current field.
+//
+// The returned boolean reports whether the first field matched, allowing the
+// caller to distinguish ordinary report/header lines from malformed body rows.
+func mapWhitespaceValues(tokens []string, columns []port.ColumnMapping) (map[string]interface{}, bool, error) {
 	ordered := append([]port.ColumnMapping(nil), columns...)
 	for _, column := range ordered {
 		if column.SourceIndex == nil {
-			return nil, fmt.Errorf("source_index is required for whitespace column %s", column.TargetColumn)
+			return nil, false, fmt.Errorf("source_index is required for whitespace column %s", column.TargetColumn)
 		}
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return *ordered[i].SourceIndex < *ordered[j].SourceIndex
 	})
 
+	if len(tokens) == 0 || len(ordered) == 0 {
+		return nil, false, nil
+	}
+
 	result := make(map[string]interface{}, len(ordered))
-	tokenIndex := 0
-	allEmpty := true
-	for _, column := range ordered {
-		if tokenIndex >= len(tokens) {
-			if !column.Nullable {
-				return nil, fmt.Errorf("required field %s is missing", column.TargetColumn)
+	firstValue, firstConsumed, firstMatches := matchWhitespaceTokens(tokens, 0, ordered[0])
+	if !firstMatches {
+		return nil, false, nil
+	}
+	result[ordered[0].TargetColumn] = firstValue
+	tokenIndex := firstConsumed
+
+	for columnIndex := 1; columnIndex < len(ordered); columnIndex++ {
+		column := ordered[columnIndex]
+		matched := false
+
+		for tokenIndex < len(tokens) {
+			value, consumed, matches := matchWhitespaceTokens(tokens, tokenIndex, column)
+			if matches {
+				result[column.TargetColumn] = value
+				tokenIndex += consumed
+				matched = true
+				break
 			}
-			result[column.TargetColumn] = nil
-			continue
+
+			// A nullable field is absent when the current token already matches
+			// a later schema field. Preserve the token so that later field can
+			// consume it. Otherwise the token is unrelated and may be skipped.
+			if column.Nullable && matchesAnyWhitespaceColumn(tokens, tokenIndex, ordered[columnIndex+1:]) {
+				result[column.TargetColumn] = nil
+				matched = true
+				break
+			}
+			tokenIndex++
 		}
 
-		raw := strings.TrimSpace(tokens[tokenIndex])
-		value, matches := matchWhitespaceToken(raw, column)
-		if !matches {
-			if !column.Nullable {
-				return nil, fmt.Errorf("token %q does not match required field %s", raw, column.TargetColumn)
-			}
+		if matched {
+			continue
+		}
+		if column.Nullable {
 			result[column.TargetColumn] = nil
 			continue
 		}
-		result[column.TargetColumn] = value
-		tokenIndex++
-		allEmpty = false
+		return nil, true, fmt.Errorf("required field %s was not found", column.TargetColumn)
 	}
-	if tokenIndex != len(tokens) {
-		return nil, fmt.Errorf("%d unmatched token(s) remain", len(tokens)-tokenIndex)
+
+	return result, true, nil
+}
+
+func matchesAnyWhitespaceColumn(tokens []string, tokenIndex int, columns []port.ColumnMapping) bool {
+	for _, column := range columns {
+		if _, _, matches := matchWhitespaceTokens(tokens, tokenIndex, column); matches {
+			return true
+		}
 	}
-	if allEmpty {
-		return nil, nil
+	return false
+}
+
+func matchWhitespaceTokens(tokens []string, tokenIndex int, column port.ColumnMapping) (interface{}, int, bool) {
+	if tokenIndex < 0 || tokenIndex >= len(tokens) {
+		return nil, 0, false
 	}
-	return result, nil
+	raw := strings.TrimSpace(tokens[tokenIndex])
+	consumed := 1
+	if strings.TrimSpace(column.SourceJoiner) != "" {
+		if tokenIndex+1 >= len(tokens) {
+			return nil, 0, false
+		}
+		raw += " " + strings.TrimSpace(tokens[tokenIndex+1])
+		consumed = 2
+	}
+	value, matches := matchWhitespaceToken(raw, column)
+	return value, consumed, matches
 }
 
 func matchWhitespaceToken(raw string, column port.ColumnMapping) (interface{}, bool) {
@@ -355,12 +452,49 @@ func matchWhitespaceToken(raw string, column port.ColumnMapping) (interface{}, b
 	}
 	if column.SourcePattern != "" {
 		pattern, _ := compileSourcePattern(column.SourcePattern)
-		if !pattern.MatchString(raw) {
+		if !pattern.MatchString(raw) && !joinedSimplePatternMatches(raw, column) {
 			return nil, false
 		}
 	}
 	value, err := castDynamic(raw, column)
 	return value, err == nil
+}
+
+// For a joined field, a friendly pattern such as huruf=6 counts the inserted
+// space in the total length while validating all non-space characters as the
+// requested class. Thus PMT + CA becomes "PMT CA" and matches huruf=6.
+func joinedSimplePatternMatches(raw string, column port.ColumnMapping) bool {
+	if strings.TrimSpace(column.SourceJoiner) == "" {
+		return false
+	}
+	match := simplePattern.FindStringSubmatch(strings.ToLower(strings.TrimSpace(column.SourcePattern)))
+	if len(match) != 3 {
+		return false
+	}
+	expectedLength, err := strconv.Atoi(match[2])
+	if err != nil || utf8.RuneCountInString(raw) != expectedLength {
+		return false
+	}
+	for _, character := range raw {
+		if character == ' ' {
+			continue
+		}
+		switch match[1] {
+		case "angka":
+			if character < '0' || character > '9' {
+				return false
+			}
+		case "huruf":
+			if (character < 'A' || character > 'Z') && (character < 'a' || character > 'z') {
+				return false
+			}
+		case "alfanumerik":
+			if (character < '0' || character > '9') && (character < 'A' || character > 'Z') && (character < 'a' || character > 'z') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 var decimalPattern = regexp.MustCompile(`^[+-]?[0-9]+(?:\.[0-9]+)?$`)

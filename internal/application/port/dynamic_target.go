@@ -12,6 +12,7 @@ type TargetTable struct {
 type ColumnMapping struct {
 	SourceHeader  string
 	SourceIndex   *int
+	SourceJoiner  string
 	SourceLength  int
 	SourcePattern string
 	TargetColumn  string
