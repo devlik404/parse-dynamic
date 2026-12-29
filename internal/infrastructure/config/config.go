@@ -19,6 +19,7 @@ type Config struct {
 
 	LogLevel     string
 	MinIO        MinIOConfig
+	Worker       WorkerConfig
 	MaxLineBytes int
 
 	DB        DBConfig
@@ -29,6 +30,15 @@ type MinIOConfig struct {
 	BaseURL        string
 	BucketName     string
 	ConnectTimeout time.Duration
+}
+
+type WorkerConfig struct {
+	PollInterval time.Duration
+	Modul        string
+	SubModul     string
+	Entity       string
+	MappingDir   string
+	LocalRoot    string
 }
 
 type DBConfig struct {
@@ -47,7 +57,7 @@ func LoadConfig() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		Mode:          getEnv("MODE", "cli"),
+		Mode:          strings.ToLower(strings.TrimSpace(getEnv("MODE", "http"))),
 		HTTPPort:      getEnv("HTTP_PORT", "8080"),
 		LogLevel:      getEnv("LOG_LEVEL", "INFO"),
 		MaxErrorCount: getEnvAsInt("MAX_ERROR_COUNT", 0),
@@ -57,6 +67,14 @@ func LoadConfig() (*Config, error) {
 			BaseURL:        getEnv("MINIO_BASE_URL", ""),
 			BucketName:     getEnv("MINIO_BUCKET_NAME", ""),
 			ConnectTimeout: getEnvAsDuration("MINIO_CONNECT_TIMEOUT", 30*time.Second),
+		},
+		Worker: WorkerConfig{
+			PollInterval: getEnvAsDuration("WORKER_POLL_INTERVAL", 30*time.Second),
+			Modul:        getEnv("WORKER_MODUL", "ATMAlto"),
+			SubModul:     getEnv("WORKER_SUB_MODUL", "Alto"),
+			Entity:       getEnv("WORKER_ENTITY", "ParseAlto"),
+			MappingDir:   getEnv("WORKER_MAPPING_DIR", "./config/rules"),
+			LocalRoot:    getEnv("WORKER_LOCAL_ROOT", ""),
 		},
 		DB: DBConfig{
 			Host:     getEnv("RULE_DB_HOST", getEnv("DB_HOST", "")),

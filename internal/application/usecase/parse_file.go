@@ -34,6 +34,9 @@ type ParseCommand struct {
 	Target        port.TargetTable
 	SystemColumns port.SystemColumns
 	Columns       []port.ColumnMapping
+	HeaderRowSkip int
+	FooterRowSkip int
+	TextQualifier string
 }
 
 type ParseSummary struct {
@@ -66,9 +69,14 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 
 	stream, err := uc.ObjectStore.OpenObject(ctx, command.MinioPath, command.FileName)
 	if err != nil {
-		return summary, fmt.Errorf("open MinIO object: %w", err)
+		return summary, fmt.Errorf("open source object: %w", err)
 	}
-	defer stream.Close()
+	streamClosed := false
+	defer func() {
+		if !streamClosed {
+			_ = stream.Close()
+		}
+	}()
 
 	if err := uc.Target.EnsureTable(ctx, command.Target, command.Columns, command.SystemColumns); err != nil {
 		return summary, err
@@ -96,39 +104,43 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 	// non-matching leading lines until the first complete body record is found.
 	skipUntilFirstBody := !usesHeaderNames
 	headerIndexes := map[string]int{}
-	for scanner.Scan() {
-		summary.TotalLines++
-		line := strings.TrimSuffix(scanner.Text(), "\r")
+	type pendingLine struct {
+		number int
+		text   string
+	}
+	pendingFooter := make([]pendingLine, 0, command.FooterRowSkip+1)
+	processLine := func(line string, lineNumber int) error {
 		if strings.TrimSpace(line) == "" && uc.SkipEmptyLine {
 			summary.SkippedRows++
-			continue
+			return nil
 		}
 		whitespaceMode := strings.TrimSpace(parseRule.Delimiter) == ""
 		fields := splitInput(line, parseRule.Delimiter, whitespaceMode)
+		fields = stripTextQualifier(fields, command.TextQualifier)
 
 		if !headerFound {
 			indexes, ok := matchHeader(fields, command.Columns)
 			if !ok {
 				summary.SkippedRows++
-				continue
+				return nil
 			}
 			headerIndexes = indexes
 			headerFound = true
-			continue
+			return nil
 		}
 
 		if parseRule.BodyPrefix != "" {
 			if len(fields) == 0 || !strings.EqualFold(strings.TrimSpace(fields[0]), parseRule.BodyPrefix) {
 				summary.SkippedRows++
-				continue
+				return nil
 			}
 		}
 		if parseRule.DataStartIndex > len(fields) {
 			summary.ErrorRows++
 			if uc.errorLimitReached(summary.ErrorRows) {
-				return summary, fmt.Errorf("max error reached at line %d: data_start_index exceeds field count", summary.TotalLines)
+				return fmt.Errorf("max error reached at line %d: data_start_index exceeds field count", lineNumber)
 			}
-			continue
+			return nil
 		}
 		dataFields := fields[parseRule.DataStartIndex:]
 		var values map[string]interface{}
@@ -146,24 +158,24 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 				// therefore remain ordinary skipped lines without a misleading
 				// first_skip_reason.
 				if bodyCandidate && summary.FirstSkipReason == "" {
-					summary.FirstSkipLine = summary.TotalLines
+					summary.FirstSkipLine = lineNumber
 					summary.FirstSkipReason = err.Error()
 				}
-				continue
+				return nil
 			}
 			if skipUntilFirstBody {
 				summary.SkippedRows++
-				continue
+				return nil
 			}
 			summary.ErrorRows++
 			if uc.errorLimitReached(summary.ErrorRows) {
-				return summary, fmt.Errorf("max error reached at line %d: %w", summary.TotalLines, err)
+				return fmt.Errorf("max error reached at line %d: %w", lineNumber, err)
 			}
-			continue
+			return nil
 		}
 		if len(values) == 0 {
 			summary.SkippedRows++
-			continue
+			return nil
 		}
 		skipUntilFirstBody = false
 		if command.SystemColumns.CreatedAt != "" {
@@ -176,13 +188,37 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 			values[command.SystemColumns.FileDate] = command.FileDate
 		}
 		if err := tx.Insert(ctx, values); err != nil {
-			return summary, fmt.Errorf("insert line %d: %w", summary.TotalLines, err)
+			return fmt.Errorf("insert line %d: %w", lineNumber, err)
 		}
 		summary.InsertedRows++
+		return nil
+	}
+
+	for scanner.Scan() {
+		summary.TotalLines++
+		line := pendingLine{number: summary.TotalLines, text: strings.TrimSuffix(scanner.Text(), "\r")}
+		if summary.TotalLines <= command.HeaderRowSkip {
+			summary.SkippedRows++
+			continue
+		}
+		pendingFooter = append(pendingFooter, line)
+		if len(pendingFooter) <= command.FooterRowSkip {
+			continue
+		}
+		current := pendingFooter[0]
+		pendingFooter = pendingFooter[1:]
+		if err := processLine(current.text, current.number); err != nil {
+			return summary, err
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return summary, err
 	}
+	if err := stream.Close(); err != nil {
+		return summary, fmt.Errorf("close source object: %w", err)
+	}
+	streamClosed = true
+	summary.SkippedRows += len(pendingFooter)
 	if usesHeaderNames && !headerFound {
 		return summary, fmt.Errorf("file header does not match column_mapping")
 	}
@@ -198,13 +234,16 @@ func (uc *ParseFileUseCase) errorLimitReached(count int) bool {
 
 func validateCommand(command ParseCommand) error {
 	if command.RequestID == "" || command.RuleID == "" || command.MinioPath == "" || command.FileName == "" {
-		return fmt.Errorf("request_id, rule_id, final_minio_path, and final_file_name are required")
+		return fmt.Errorf("request_id, rule_id, source path, and file name are required")
 	}
 	if command.Target.Schema == "" || command.Target.Table == "" {
 		return fmt.Errorf("target table_schema and table_name are required")
 	}
 	if len(command.Columns) == 0 {
 		return fmt.Errorf("column_mapping is required")
+	}
+	if command.HeaderRowSkip < 0 || command.FooterRowSkip < 0 {
+		return fmt.Errorf("header_row_skip and footer_row_skip cannot be negative")
 	}
 	if command.SystemColumns.FileDate != "" && command.FileDate == "" {
 		return fmt.Errorf("file_date is required when system file_date column is configured")
@@ -306,6 +345,21 @@ func splitInput(line, delimiter string, whitespaceMode bool) []string {
 		return strings.Fields(line)
 	}
 	return strings.Split(line, delimiter)
+}
+
+func stripTextQualifier(fields []string, qualifier string) []string {
+	qualifier = strings.TrimSpace(qualifier)
+	if qualifier == "" {
+		return fields
+	}
+	for index, field := range fields {
+		trimmed := strings.TrimSpace(field)
+		if strings.HasPrefix(trimmed, qualifier) && strings.HasSuffix(trimmed, qualifier) && len(trimmed) >= len(qualifier)*2 {
+			trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, qualifier), qualifier)
+		}
+		fields[index] = trimmed
+	}
+	return fields
 }
 
 func mapValues(fields []string, headerIndexes map[string]int, hasHeader bool, columns []port.ColumnMapping) (map[string]interface{}, error) {

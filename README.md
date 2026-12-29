@@ -1,8 +1,10 @@
 # Parser Engine
 
-Service membaca file langsung dari MinIO sebagai stream, memprosesnya per baris berdasarkan rule aktif di SQL Server, lalu menyimpan hasilnya ke tabel dan database target dari request.
+Service memproses file per baris berdasarkan rule aktif di SQL Server, lalu
+menyimpan hasilnya ke tabel dan database target. Sumber file bergantung pada
+mode: MinIO untuk endpoint HTTP, atau filesystem lokal untuk worker/scheduler.
 
-File tidak diunduh ke filesystem lokal dan tidak dimuat seluruhnya ke memory.
+File dibaca sebagai stream dan tidak dimuat seluruhnya ke memory.
 
 ## Konfigurasi
 
@@ -14,6 +16,13 @@ MINIO_BASE_URL=http://minio:9000
 MINIO_BUCKET_NAME=incoming-files
 MINIO_CONNECT_TIMEOUT=30s
 FILE_PROCESSING_MAX_LINE_BYTES=10485760
+
+WORKER_POLL_INTERVAL=30s
+WORKER_MODUL=ATMAlto
+WORKER_SUB_MODUL=Alto
+WORKER_ENTITY=ParseAlto
+WORKER_MAPPING_DIR=./config/rules
+WORKER_LOCAL_ROOT=/data/parser
 
 RULE_DB_HOST=localhost
 RULE_DB_PORT=1433
@@ -124,6 +133,86 @@ Respons berhasil:
   }
 }
 ```
+
+## Mode worker/scheduler
+
+Tidak ada endpoint khusus untuk job lokal. Set `MODE=worker` atau
+`MODE=scheduler`; keduanya menjalankan polling internal yang sama. Worker:
+
+1. mencari satu `LogActivity.dbo.LogActivity` yang identitas flow-nya cocok dan
+   `FlagDone IS NULL`;
+2. mengambil parameter aktif dari `DataSourceDistributor.dbo.ParamParseFile`
+   dan rule hasil join dari `ATMAlto.dbo.parse_rule`;
+3. membuka file pada `LocalPath/Filename` di server lokal;
+4. membaca `system_columns`, target, dan `column_mapping` dari file JSON;
+5. memvalidasi tabel tujuan yang sudah ada, mem-parse dan commit data; lalu
+6. mengubah `FlagDone = 1`.
+
+Worker tidak membaca MinIO, tidak mengakses FTP, tidak memerlukan request HTTP,
+dan tidak membuat tabel baru. Nilai `create_if_not_exists` dari JSON selalu
+dipaksa menjadi `false` pada mode ini.
+
+Nama file mapping adalah `<rule_id>.json` di `WORKER_MAPPING_DIR`. Contoh
+`config/rules/BRI_TRANSFER_BEN.json`:
+
+```json
+{
+  "rule_id": "BRI_TRANSFER_BEN",
+  "target": {
+    "connection_key": "ALTO",
+    "table_schema": "dbo",
+    "create_if_not_exists": false
+  },
+  "system_columns": {
+    "created_at": "created_at"
+  },
+  "column_mapping": [
+    {
+      "source_index": 0,
+      "source_length": 8,
+      "source_pattern": "alfanumerik=8",
+      "target_column": "terminal_no",
+      "data_type": "string",
+      "length": 8,
+      "nullable": false
+    }
+  ]
+}
+```
+
+`table_name` selalu diganti dengan `ParamParseFile.TableDestination`.
+`system_columns.file_name` dan `system_columns.file_date` selalu diganti dengan
+`FieldFilename` dan `FieldFiledate`; isi string kosong pada tabel parameter bila
+kolom sistem tersebut tidak dipakai. `connection_key`, `table_schema`,
+`created_at`, dan seluruh mapping kolom tetap berasal dari JSON. File JSON
+dibaca ulang setiap ada activity, sehingga perubahan mapping tidak memerlukan
+restart process.
+
+`WORKER_LOCAL_ROOT` bersifat opsional. Jika diisi, seluruh `LocalPath` harus
+berada di bawah direktori itu. Jika kosong, worker menggunakan `LocalPath`
+sebagaimana tersimpan di database.
+
+Rule yang dipakai job harus mempunyai identitas flow yang sama:
+
+```sql
+UPDATE ATMAlto.dbo.parse_rule
+SET
+    Modul = N'ATMAlto',
+    SubModul = N'Alto',
+    Entity = N'ParseAlto'
+WHERE rule_id = N'BRI_TRANSFER_BEN';
+```
+
+Contoh `Filename = Report_rekon_{%Y%m%d}.txt`, `DataDate = 2021-02-25`, dan
+`LogActivityFilenameDateAdd = -1` menghasilkan
+`Report_rekon_20210224.txt`. Format tanggal yang didukung adalah `%Y`, `%y`,
+`%m`, dan `%d`.
+
+Jika tidak ada row yang berhasil di-insert atau terjadi error sebelum commit,
+`FlagDone` tetap `NULL`. `IsFixedCol = 1` saat ini ditolak secara eksplisit
+karena mapping belum memiliki posisi awal karakter untuk fixed-width. Jalankan
+satu replica worker untuk satu kombinasi Modul/SubModul/Entity agar activity
+yang sama tidak diproses bersamaan.
 
 ## Menjalankan pengujian
 

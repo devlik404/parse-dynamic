@@ -5,6 +5,10 @@ IF OBJECT_ID(N'dbo.parse_rule', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.parse_rule
     (
+        No               BIGINT IDENTITY(1,1) NOT NULL,
+        Modul            NVARCHAR(100) NOT NULL CONSTRAINT DF_parse_rule_modul DEFAULT (N''),
+        SubModul         NVARCHAR(100) NOT NULL CONSTRAINT DF_parse_rule_submodul DEFAULT (N''),
+        Entity           NVARCHAR(100) NOT NULL CONSTRAINT DF_parse_rule_entity DEFAULT (N''),
         rule_id          NVARCHAR(100) NOT NULL,
         has_header       BIT NOT NULL CONSTRAINT DF_parse_rule_has_header DEFAULT (0),
         delimiter        NVARCHAR(20) NOT NULL,

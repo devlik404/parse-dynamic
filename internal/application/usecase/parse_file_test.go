@@ -110,6 +110,37 @@ func TestParseFindsHeaderFromMapping(t *testing.T) {
 	}
 }
 
+func TestParseAppliesConfiguredHeaderFooterSkipAndTextQualifier(t *testing.T) {
+	parseRule := &rule.ParseRule{ID: "DELIMITED", Delimiter: "|", Active: true}
+	tx := &fakeTargetTransaction{}
+	uc := &ParseFileUseCase{
+		LoadRuleUC:  NewLoadRuleUseCase(fakeRuleRepository{value: parseRule}),
+		ObjectStore: fakeObjectStore{data: "REPORT HEADER\n\"A\"|\"1\"\n\"B\"|\"2\"\nREPORT FOOTER\n"},
+		Target:      fakeDynamicTarget{tx: tx}, SkipEmptyLine: true,
+	}
+	command := ParseCommand{
+		RequestID: "request-skip", RuleID: parseRule.ID, MinioPath: "path", FileName: "file.txt",
+		Target: port.TargetTable{Schema: "dbo", Table: "target"},
+		Columns: []port.ColumnMapping{
+			{SourceIndex: intPointer(0), TargetColumn: "code", DataType: "string"},
+			{SourceIndex: intPointer(1), TargetColumn: "value", DataType: "integer"},
+		},
+		HeaderRowSkip: 1,
+		FooterRowSkip: 1,
+		TextQualifier: `"`,
+	}
+	summary, err := uc.Execute(context.Background(), command)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if summary.TotalLines != 4 || summary.InsertedRows != 2 || summary.SkippedRows != 2 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if tx.rows[0]["code"] != "A" || tx.rows[0]["value"] != int64(1) {
+		t.Fatalf("first row = %+v", tx.rows[0])
+	}
+}
+
 func TestParseWhitespaceInfersMissingNullableField(t *testing.T) {
 	parseRule := &rule.ParseRule{ID: "SPACE", HasHeader: true, Delimiter: " ", Active: true}
 	tx := &fakeTargetTransaction{}

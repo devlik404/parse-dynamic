@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
+	"os/signal"
+	"strings"
+	"syscall"
 
 	"parser-engine/internal/application/usecase"
 	"parser-engine/internal/infrastructure/config"
 	"parser-engine/internal/infrastructure/emitter/sqlserver"
+	localsource "parser-engine/internal/infrastructure/objectstore/local"
 	minioclient "parser-engine/internal/infrastructure/objectstore/minio"
 	sqlserverinfra "parser-engine/internal/infrastructure/persistence/sqlserver"
+	"parser-engine/internal/infrastructure/rulemapping"
 	httpiface "parser-engine/internal/interface/http"
 	"parser-engine/pkg/logger"
 )
@@ -41,11 +47,6 @@ func main() {
 	// =====================================================
 	ruleRepo := sqlserverinfra.NewRuleRepository(db)
 	loadRuleUC := usecase.NewLoadRuleUseCase(ruleRepo)
-	objectStore, err := minioclient.New(cfg.MinIO.BaseURL, cfg.MinIO.BucketName, cfg.MinIO.ConnectTimeout)
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	configuredTargets := make(map[string]sqlserver.TargetConnectionConfig, len(cfg.TargetDBs))
 	for key, targetCfg := range cfg.TargetDBs {
 		configuredTargets[key] = sqlserver.TargetConnectionConfig{
@@ -64,25 +65,62 @@ func main() {
 
 	parseUC := &usecase.ParseFileUseCase{
 		LoadRuleUC:    loadRuleUC,
-		ObjectStore:   objectStore,
 		Target:        dynamicTarget,
 		MaxErrorCount: cfg.MaxErrorCount,
 		SkipEmptyLine: cfg.SkipEmptyLine,
 		MaxLineBytes:  cfg.MaxLineBytes,
 	}
-
-	// =====================================================
-	// Run Application (HTTP MODE)
-	// =====================================================
-	switch cfg.Mode {
+	switch strings.ToLower(strings.TrimSpace(cfg.Mode)) {
 	case "http":
+		objectStore, err := minioclient.New(cfg.MinIO.BaseURL, cfg.MinIO.BucketName, cfg.MinIO.ConnectTimeout)
+		if err != nil {
+			log.Fatal(err)
+		}
+		parseUC.ObjectStore = objectStore
 		handler := httpiface.NewHandler(parseUC)
 		router := httpiface.NewRouter(handler)
 
 		logg.Info("HTTP server listening on :%s", cfg.HTTPPort)
 		log.Fatal(http.ListenAndServe(":"+cfg.HTTPPort, router))
 
+	case "worker", "scheduler":
+		localSource, err := localsource.New(cfg.Worker.LocalRoot)
+		if err != nil {
+			log.Fatal(err)
+		}
+		mappingLoader, err := rulemapping.New(cfg.Worker.MappingDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		worker := &usecase.Worker{
+			Repository:    sqlserverinfra.NewWorkerRepository(db),
+			MappingLoader: mappingLoader,
+			LocalSource:   localSource,
+			Parser:        parseUC,
+			Config: usecase.WorkerConfig{
+				Modul:        cfg.Worker.Modul,
+				SubModul:     cfg.Worker.SubModul,
+				Entity:       cfg.Worker.Entity,
+				PollInterval: cfg.Worker.PollInterval,
+			},
+			OnError: func(workerErr error) {
+				logg.Error("worker cycle failed: %v", workerErr)
+			},
+			OnSuccess: func(result *usecase.WorkerResult) {
+				logg.Info("activity %d completed: file=%s inserted=%d skipped=%d errors=%d",
+					result.ActivityNo, result.Filename, result.Summary.InsertedRows,
+					result.Summary.SkippedRows, result.Summary.ErrorRows)
+			},
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		logg.Info("%s started: activity=%s/%s/%s interval=%s", cfg.Mode,
+			cfg.Worker.Modul, cfg.Worker.SubModul, cfg.Worker.Entity, cfg.Worker.PollInterval)
+		if err := worker.Run(ctx); err != nil {
+			log.Fatal(err)
+		}
+
 	default:
-		log.Fatalf("unsupported MODE: %s (only http allowed)", cfg.Mode)
+		log.Fatalf("unsupported MODE: %s (allowed: http, worker, scheduler)", cfg.Mode)
 	}
 }
