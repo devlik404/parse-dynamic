@@ -3,7 +3,7 @@
   "target": {
     "connection_key": "ALTO",
     "table_schema": "dbo",
-    "create_if_not_exists": false
+    "create_if_not_exists": true
   },
   "system_columns": {
     "created_at": "created_at"

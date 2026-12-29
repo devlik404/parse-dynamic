@@ -2,7 +2,7 @@
 
 Service memproses file per baris berdasarkan rule aktif di SQL Server, lalu
 menyimpan hasilnya ke tabel dan database target. Sumber file bergantung pada
-mode: MinIO untuk endpoint HTTP, atau filesystem lokal untuk worker/scheduler.
+mode: MinIO untuk endpoint HTTP, atau file lokal untuk worker/scheduler.
 
 File dibaca sebagai stream dan tidak dimuat seluruhnya ke memory.
 
@@ -22,7 +22,7 @@ WORKER_MODUL=ATMAlto
 WORKER_SUB_MODUL=Alto
 WORKER_ENTITY=ParseAlto
 WORKER_MAPPING_DIR=./config/rules
-WORKER_LOCAL_ROOT=/data/parser
+WORKER_LOCAL_ROOT=
 
 RULE_DB_HOST=localhost
 RULE_DB_PORT=1433
@@ -143,12 +143,12 @@ Tidak ada endpoint khusus untuk job lokal. Set `MODE=worker` atau
    `FlagDone IS NULL`;
 2. mengambil parameter aktif dari `DataSourceDistributor.dbo.ParamParseFile`
    dan rule hasil join dari `ATMAlto.dbo.parse_rule`;
-3. membuka file pada `LocalPath/Filename` di server lokal;
-4. membaca `system_columns`, target, dan `column_mapping` dari file JSON;
+3. membaca `system_columns`, target, dan `column_mapping` dari file JSON;
+4. membuka file hasil FTP.py dari `ParamParseFile.LocalPath` dan `Filename`;
 5. memvalidasi tabel tujuan yang sudah ada, mem-parse dan commit data; lalu
 6. mengubah `FlagDone = 1`.
 
-Worker tidak membaca MinIO, tidak mengakses FTP, tidak memerlukan request HTTP,
+Worker tidak membaca MinIO, tidak memerlukan request HTTP,
 dan tidak membuat tabel baru. Nilai `create_if_not_exists` dari JSON selalu
 dipaksa menjadi `false` pada mode ini.
 
@@ -188,9 +188,25 @@ kolom sistem tersebut tidak dipakai. `connection_key`, `table_schema`,
 dibaca ulang setiap ada activity, sehingga perubahan mapping tidak memerlukan
 restart process.
 
-`WORKER_LOCAL_ROOT` bersifat opsional. Jika diisi, seluruh `LocalPath` harus
-berada di bawah direktori itu. Jika kosong, worker menggunakan `LocalPath`
-sebagaimana tersimpan di database.
+Jalankan worker pada server Windows tempat FTP.py menyimpan laporan.
+Worker membaca file langsung, tanpa login FTP atau menyalin file. Pastikan
+activity parsing baru tersedia setelah transfer selesai. LocalPath dan Filename
+mendukung pola tanggal yang sama. Jika WORKER_LOCAL_ROOT diisi, folder tersebut
+harus sudah ada dan membatasi direktori yang boleh dibaca.
+
+### Deployment Windows x64
+
+Build dari root project:
+
+```sh
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/ParseDynamic/parse-dynamic.exe ./cmd/app
+```
+
+Salin isi deploy/windows dan folder config/rules ke folder aplikasi dengan
+struktur yang sama. Salin worker.env.example menjadi .env lalu isi koneksi SQL.
+Jalankan run-worker.cmd agar direktori kerja mengarah ke folder aplikasi.
+Untuk Task Scheduler gunakan akun dengan akses baca ke G:\ATMAlto dan
+hindari menjalankan dua instance pada saat bersamaan.
 
 Rule yang dipakai job harus mempunyai identitas flow yang sama:
 

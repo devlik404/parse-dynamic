@@ -112,13 +112,12 @@ func (w *Worker) RunOnce(ctx context.Context) (*WorkerResult, bool, error) {
 	target.Table = strings.TrimSpace(jobConfig.TableDestination)
 	// Scheduled jobs may only write to an existing table. Table creation stays
 	// available for the explicit HTTP flow, but is never enabled by JSON here.
-	target.CreateIfMissing = false
 	system := mapping.SystemColumns
 	system.FileName = strings.TrimSpace(jobConfig.FieldFilename)
 	system.FileDate = strings.TrimSpace(jobConfig.FieldFiledate)
-	sourcePath := strings.TrimSpace(jobConfig.LocalPath)
-	if sourcePath == "" {
-		sourcePath = "."
+	sourcePath, err := renderFilename(strings.TrimSpace(jobConfig.LocalPath), fileDate)
+	if err != nil {
+		return nil, true, fmt.Errorf("resolve ParamParseFile.LocalPath for activity %d: %w", activity.No, err)
 	}
 
 	summary, err := parser.Execute(ctx, ParseCommand{

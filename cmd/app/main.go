@@ -92,8 +92,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		repo := sqlserverinfra.NewWorkerRepository(db)
 		worker := &usecase.Worker{
-			Repository:    sqlserverinfra.NewWorkerRepository(db),
+			Repository:    repo,
 			MappingLoader: mappingLoader,
 			LocalSource:   localSource,
 			Parser:        parseUC,

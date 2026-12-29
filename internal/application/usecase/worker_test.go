@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"parser-engine/internal/application/port"
 	"parser-engine/internal/domain/rule"
+	"parser-engine/internal/infrastructure/objectstore/local"
 )
 
 type fakeWorkerRepository struct {
@@ -93,7 +96,7 @@ func TestWorkerRunOnceParsesLocalFileAndMarksActivityDone(t *testing.T) {
 	repository := &fakeWorkerRepository{
 		activity: &port.PendingActivity{No: 17, DataDate: time.Date(2021, 2, 25, 0, 0, 0, 0, time.UTC)},
 		job: &port.LocalJobConfig{
-			LocalPath: "/data/alto", Filename: "Report_rekon_{%Y%m%d}.txt",
+			LocalPath: `G:\ATMAlto\{%Y%m}`, Filename: "Report_rekon_{%Y%m%d}.txt",
 			TableDestination: "ExistingTransfer", FieldFilename: "FileName", FieldFiledate: "FileDate",
 			FilenameDateAdd: -1,
 			Rule:            rule.ParseRule{ID: "ALTO_TRANSFER", Delimiter: ";", Active: true},
@@ -120,7 +123,7 @@ func TestWorkerRunOnceParsesLocalFileAndMarksActivityDone(t *testing.T) {
 	if !processed || result.Filename != "Report_rekon_20210224.txt" || result.FileDate != "2021-02-24" {
 		t.Fatalf("result = %+v processed=%v", result, processed)
 	}
-	if source.path != "/data/alto" || source.filename != result.Filename {
+	if source.path != `G:\ATMAlto\202102` || source.filename != result.Filename {
 		t.Fatalf("local source path=%q filename=%q", source.path, source.filename)
 	}
 	if loader.requestedRule != "ALTO_TRANSFER" {
@@ -143,6 +146,25 @@ func TestWorkerRunOnceNoPendingActivity(t *testing.T) {
 	result, processed, err := worker.RunOnce(context.Background())
 	if err != nil || processed || result != nil || repository.loadCalled {
 		t.Fatalf("result=%+v processed=%v err=%v repository=%+v", result, processed, err, repository)
+	}
+}
+
+func TestMissingLocalFileLeavesActivityPending(t *testing.T) {
+	repo := &fakeWorkerRepository{activity: &port.PendingActivity{No: 17}, job: &port.LocalJobConfig{LocalPath: t.TempDir(), Filename: "file.rpt", TableDestination: "Existing", Rule: rule.ParseRule{ID: "RULE", Active: true, Delimiter: ";"}}}
+	loader := &fakeWorkerMappingLoader{mapping: &port.WorkerMapping{Target: port.TargetTable{Schema: "dbo"}, Columns: []port.ColumnMapping{{SourceIndex: intPointer(0), TargetColumn: "code", DataType: "string"}}}}
+	source := &recordingLocalSource{data: "old"}
+	worker := newTestWorker(repo, loader, source, &recordingDynamicTarget{tx: &fakeTargetTransaction{}})
+	worker.LocalSource, _ = local.New("")
+	_, _, err := worker.RunOnce(context.Background())
+	if !errors.Is(err, os.ErrNotExist) || source.filename != "" || repo.markedNo != 0 {
+		t.Fatalf("err=%v source=%+v marked=%d", err, source, repo.markedNo)
+	}
+	if err := os.WriteFile(filepath.Join(repo.job.LocalPath, repo.job.Filename), []byte("OK\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, _, err := worker.RunOnce(context.Background())
+	if err != nil || result.Summary.InsertedRows != 1 || repo.markedNo != 17 {
+		t.Fatalf("result=%+v err=%v marked=%d", result, err, repo.markedNo)
 	}
 }
 

@@ -42,6 +42,7 @@ vendor/
 # =====================
 *.log
 logs/
+/downloads/
 
 # =====================
 # OS files

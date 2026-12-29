@@ -71,7 +71,7 @@ func LoadConfig() (*Config, error) {
 		Worker: WorkerConfig{
 			PollInterval: getEnvAsDuration("WORKER_POLL_INTERVAL", 30*time.Second),
 			Modul:        getEnv("WORKER_MODUL", "ATMAlto"),
-			SubModul:     getEnv("WORKER_SUB_MODUL", "Alto"),
+			SubModul:     getEnv("WORKER_SUB_MODUL", "Transfer - Issuer Alto - Beneficiary BRI"),
 			Entity:       getEnv("WORKER_ENTITY", "ParseAlto"),
 			MappingDir:   getEnv("WORKER_MAPPING_DIR", "./config/rules"),
 			LocalRoot:    getEnv("WORKER_LOCAL_ROOT", ""),
