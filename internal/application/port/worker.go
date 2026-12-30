@@ -2,13 +2,10 @@ package port
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"parser-engine/internal/domain/rule"
 )
-
-var ErrNoPendingActivity = errors.New("no pending LogActivity")
 
 type PendingActivity struct {
 	No       int64
@@ -41,7 +38,7 @@ type WorkerMapping struct {
 }
 
 type WorkerRepository interface {
-	FindPendingActivity(ctx context.Context, modul, subModul, entity string) (*PendingActivity, error)
+	FindPendingActivities(ctx context.Context, modul, subModul, entity string) ([]PendingActivity, error)
 	LoadJobConfig(ctx context.Context, modul, subModul, entity string) (*LocalJobConfig, error)
 	MarkActivityDone(ctx context.Context, activityNo int64) error
 }

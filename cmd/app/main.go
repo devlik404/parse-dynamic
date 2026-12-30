@@ -108,15 +108,19 @@ func main() {
 				logg.Error("worker cycle failed: %v", workerErr)
 			},
 			OnSuccess: func(result *usecase.WorkerResult) {
-				logg.Info("activity %d completed: file=%s inserted=%d skipped=%d errors=%d",
-					result.ActivityNo, result.Filename, result.Summary.InsertedRows,
+				logg.Info("activity %d completed: submodule=%q rule=%s file=%s inserted=%d skipped=%d errors=%d",
+					result.ActivityNo, result.SubModul, result.RuleID, result.Filename, result.Summary.InsertedRows,
 					result.Summary.SkippedRows, result.Summary.ErrorRows)
 			},
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		filter := cfg.Worker.SubModul
+		if filter == "" {
+			filter = "*"
+		}
 		logg.Info("%s started: activity=%s/%s/%s interval=%s", cfg.Mode,
-			cfg.Worker.Modul, cfg.Worker.SubModul, cfg.Worker.Entity, cfg.Worker.PollInterval)
+			cfg.Worker.Modul, filter, cfg.Worker.Entity, cfg.Worker.PollInterval)
 		if err := worker.Run(ctx); err != nil {
 			log.Fatal(err)
 		}

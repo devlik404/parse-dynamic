@@ -21,6 +21,8 @@ type WorkerConfig struct {
 
 type WorkerResult struct {
 	ActivityNo int64
+	RuleID     string
+	SubModul   string
 	Filename   string
 	FileDate   string
 	Summary    ParseSummary
@@ -41,12 +43,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		return err
 	}
 	for {
-		result, processed, err := w.RunOnce(ctx)
+		_, err := w.RunOnce(ctx)
 		if err != nil && w.OnError != nil {
 			w.OnError(err)
-		}
-		if err == nil && processed && w.OnSuccess != nil {
-			w.OnSuccess(result)
 		}
 
 		timer := time.NewTimer(w.Config.PollInterval)
@@ -61,48 +60,62 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
-func (w *Worker) RunOnce(ctx context.Context) (*WorkerResult, bool, error) {
+func (w *Worker) RunOnce(ctx context.Context) ([]WorkerResult, error) {
 	if err := w.validate(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	activity, err := w.Repository.FindPendingActivity(ctx, w.Config.Modul, w.Config.SubModul, w.Config.Entity)
-	if errors.Is(err, port.ErrNoPendingActivity) {
-		return nil, false, nil
-	}
+	pending, err := w.Repository.FindPendingActivities(ctx, w.Config.Modul, w.Config.SubModul, w.Config.Entity)
 	if err != nil {
-		return nil, false, fmt.Errorf("find pending LogActivity: %w", err)
+		return nil, fmt.Errorf("find pending LogActivity: %w", err)
 	}
-	if activity == nil {
-		return nil, false, fmt.Errorf("find pending LogActivity returned no activity")
+	var results []WorkerResult
+	var failures []error
+	for _, activity := range pending {
+		if ctx.Err() != nil {
+			return results, errors.Join(append(failures, ctx.Err())...)
+		}
+		result, err := w.processActivity(ctx, activity)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("activity %d submodule %q: %w", activity.No, activity.SubModul, err))
+			continue
+		}
+		results = append(results, *result)
+		if w.OnSuccess != nil {
+			w.OnSuccess(result)
+		}
 	}
-	jobConfig, err := w.Repository.LoadJobConfig(ctx, w.Config.Modul, w.Config.SubModul, w.Config.Entity)
+	return results, errors.Join(failures...)
+}
+
+func (w *Worker) processActivity(ctx context.Context, activity port.PendingActivity) (*WorkerResult, error) {
+	jobConfig, err := w.Repository.LoadJobConfig(ctx, activity.Modul, activity.SubModul, activity.Entity)
 	if err != nil {
-		return nil, true, fmt.Errorf("load local parse parameters: %w", err)
+		return nil, fmt.Errorf("load local parse parameters: %w", err)
 	}
 	if jobConfig == nil {
-		return nil, true, fmt.Errorf("load local parse parameters returned no configuration")
+		return nil, fmt.Errorf("load local parse parameters returned no configuration")
 	}
 	if jobConfig.IsFixedCol {
-		return nil, true, fmt.Errorf("IsFixedCol=1 is not supported by column_mapping without character start positions")
+		return nil, fmt.Errorf("IsFixedCol=1 is not supported by column_mapping without character start positions")
 	}
 	mapping, err := w.MappingLoader.Load(jobConfig.Rule.ID)
 	if err != nil {
-		return nil, true, fmt.Errorf("load JSON mapping: %w", err)
+		return nil, fmt.Errorf("load JSON mapping: %w", err)
 	}
 	if mapping == nil {
-		return nil, true, fmt.Errorf("load JSON mapping returned no mapping")
+		return nil, fmt.Errorf("load JSON mapping returned no mapping")
 	}
 	if len(mapping.Columns) == 0 {
-		return nil, true, fmt.Errorf("JSON mapping column_mapping is empty")
+		return nil, fmt.Errorf("JSON mapping column_mapping is empty")
 	}
 
 	fileDate := activity.DataDate.AddDate(0, 0, jobConfig.FilenameDateAdd)
 	filename, err := renderFilename(jobConfig.Filename, fileDate)
 	if err != nil {
-		return nil, true, fmt.Errorf("render Filename for activity %d: %w", activity.No, err)
+		return nil, fmt.Errorf("render Filename for activity %d: %w", activity.No, err)
 	}
 	if strings.TrimSpace(jobConfig.TableDestination) == "" {
-		return nil, true, fmt.Errorf("TableDestination is empty")
+		return nil, fmt.Errorf("TableDestination is empty")
 	}
 
 	parser := *w.Parser
@@ -110,14 +123,12 @@ func (w *Worker) RunOnce(ctx context.Context) (*WorkerResult, bool, error) {
 	parser.LoadRuleUC = NewLoadRuleUseCase(fixedRuleRepository{value: &jobConfig.Rule})
 	target := mapping.Target
 	target.Table = strings.TrimSpace(jobConfig.TableDestination)
-	// Scheduled jobs may only write to an existing table. Table creation stays
-	// available for the explicit HTTP flow, but is never enabled by JSON here.
 	system := mapping.SystemColumns
 	system.FileName = strings.TrimSpace(jobConfig.FieldFilename)
 	system.FileDate = strings.TrimSpace(jobConfig.FieldFiledate)
 	sourcePath, err := renderFilename(strings.TrimSpace(jobConfig.LocalPath), fileDate)
 	if err != nil {
-		return nil, true, fmt.Errorf("resolve ParamParseFile.LocalPath for activity %d: %w", activity.No, err)
+		return nil, fmt.Errorf("resolve ParamParseFile.LocalPath for activity %d: %w", activity.No, err)
 	}
 
 	summary, err := parser.Execute(ctx, ParseCommand{
@@ -134,28 +145,29 @@ func (w *Worker) RunOnce(ctx context.Context) (*WorkerResult, bool, error) {
 		TextQualifier: jobConfig.TextQualifier,
 	})
 	if err != nil {
-		return nil, true, fmt.Errorf("parse activity %d file %q: %w", activity.No, filename, err)
+		return nil, fmt.Errorf("parse activity %d file %q: %w", activity.No, filename, err)
 	}
 	if summary.InsertedRows == 0 {
-		return nil, true, fmt.Errorf("parse completed without inserted rows; LogActivity remains pending")
+		return nil, fmt.Errorf("parse completed without inserted rows; LogActivity remains pending")
 	}
 	if err := w.Repository.MarkActivityDone(ctx, activity.No); err != nil {
-		return nil, true, fmt.Errorf("mark LogActivity %d done after parse commit: %w", activity.No, err)
+		return nil, fmt.Errorf("mark LogActivity %d done after parse commit: %w", activity.No, err)
 	}
 	return &WorkerResult{
 		ActivityNo: activity.No,
-		Filename:   filename,
-		FileDate:   fileDate.Format("2006-01-02"),
-		Summary:    summary,
-	}, true, nil
+		RuleID:     jobConfig.Rule.ID, SubModul: activity.SubModul,
+		Filename: filename,
+		FileDate: fileDate.Format("2006-01-02"),
+		Summary:  summary,
+	}, nil
 }
 
 func (w *Worker) validate() error {
 	if w.Repository == nil || w.MappingLoader == nil || w.LocalSource == nil || w.Parser == nil {
 		return fmt.Errorf("worker dependencies are not configured")
 	}
-	if strings.TrimSpace(w.Config.Modul) == "" || strings.TrimSpace(w.Config.SubModul) == "" || strings.TrimSpace(w.Config.Entity) == "" {
-		return fmt.Errorf("worker Modul, SubModul, and Entity are required")
+	if strings.TrimSpace(w.Config.Modul) == "" || strings.TrimSpace(w.Config.Entity) == "" {
+		return fmt.Errorf("worker Modul and Entity are required")
 	}
 	if w.Config.PollInterval <= 0 {
 		return fmt.Errorf("worker poll interval must be positive")

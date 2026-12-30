@@ -19,7 +19,7 @@ FILE_PROCESSING_MAX_LINE_BYTES=10485760
 
 WORKER_POLL_INTERVAL=30s
 WORKER_MODUL=ATMAlto
-WORKER_SUB_MODUL=Alto
+WORKER_SUB_MODUL=
 WORKER_ENTITY=ParseAlto
 WORKER_MAPPING_DIR=./config/rules
 WORKER_LOCAL_ROOT=
@@ -139,18 +139,18 @@ Respons berhasil:
 Tidak ada endpoint khusus untuk job lokal. Set `MODE=worker` atau
 `MODE=scheduler`; keduanya menjalankan polling internal yang sama. Worker:
 
-1. mencari satu `LogActivity.dbo.LogActivity` yang identitas flow-nya cocok dan
-   `FlagDone IS NULL`;
+1. mengambil semua baris `LogActivity.dbo.LogActivity` dengan `FlagDone IS NULL` sesuai filter, berurutan berdasarkan `No`;
 2. mengambil parameter aktif dari `DataSourceDistributor.dbo.ParamParseFile`
    dan rule hasil join dari `ATMAlto.dbo.parse_rule`;
 3. membaca `system_columns`, target, dan `column_mapping` dari file JSON;
 4. membuka file hasil FTP.py dari `ParamParseFile.LocalPath` dan `Filename`;
-5. memvalidasi tabel tujuan yang sudah ada, mem-parse dan commit data; lalu
+5. memeriksa tabel tujuan, mem-parse dan commit data; lalu
 6. mengubah `FlagDone = 1`.
 
-Worker tidak membaca MinIO, tidak memerlukan request HTTP,
-dan tidak membuat tabel baru. Nilai `create_if_not_exists` dari JSON selalu
-dipaksa menjadi `false` pada mode ini.
+Worker membaca file lokal tanpa request HTTP. Jika tabel tujuan belum ada,
+worker membuatnya dari mapping hanya jika `target.create_if_not_exists`
+bernilai `true`. Jika opsi kosong atau `false`, tabel harus sudah tersedia.
+Untuk tabel yang sudah ada, worker memeriksa nama kolom sebelum insert.
 
 Nama file mapping adalah `<rule_id>.json` di `WORKER_MAPPING_DIR`. Contoh
 `config/rules/BRI_TRANSFER_BEN.json`:
@@ -229,6 +229,26 @@ Jika tidak ada row yang berhasil di-insert atau terjadi error sebelum commit,
 karena mapping belum memiliki posisi awal karakter untuk fixed-width. Jalankan
 satu replica worker untuk satu kombinasi Modul/SubModul/Entity agar activity
 yang sama tidak diproses bersamaan.
+
+## Build offline di Windows
+
+Di mesin pengembang dengan dependency Go tersedia, jalankan
+`sh scripts/package-offline.sh`. Salin `dist/ParseDynamic-Source-Offline.zip`
+ke server dan ekstrak. Paket menyertakan source, mapping JSON, contoh konfigurasi,
+dan dependency di folder vendor. Go harus sudah terinstal di server.
+
+Buka CMD di folder hasil ekstraksi yang berisi go.mod dan jalankan:
+
+```cmd
+set "GOTOOLCHAIN=local"
+set "GOWORK=off"
+set "GOPROXY=off"
+go build -mod=vendor -trimpath -o parse-dynamic.exe ./cmd/app
+```
+
+Gunakan .env server yang sudah ada atau salin .env.example ke .env dan
+sesuaikan MODE=worker, identitas activity, dan koneksi SQL sebelum menjalankan
+`parse-dynamic.exe`. Paket tidak menyertakan .env asli maupun executable.
 
 ## Menjalankan pengujian
 

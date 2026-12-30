@@ -1,7 +1,7 @@
 {
   "rule_id": "DAILY_TRANSFER_BENEFICIARY",
   "target": {
-    "connection_key": "ALTO",
+    "connection_key": "ATMAlto",
     "table_schema": "dbo",
     "create_if_not_exists": true
   },
