@@ -1,0 +1,229 @@
+{
+  "rule_id": "CLAIM_REPORT",
+  "target": {
+    "connection_key": "ATMAlto",
+    "table_schema": "dbo",
+    "create_if_not_exists": true
+  },
+  "system_columns": {
+    "created_at": "created_at"
+  },
+  "column_mapping": [
+ {
+  "source_header": "CLAIM NO",
+  "source_index": 0,
+  "target_column": "claim_no",
+  "data_type": "string",
+  "length": 32,
+  "nullable": false
+},
+    {
+      "source_header": "CLAIM NO INISIATED",
+      "source_index": 1,
+      "target_column": "claim_no_initiated",
+      "data_type": "string",
+      "length": 64,
+      "nullable": true
+    },
+    {
+      "source_header": "CLAIM FROM",
+      "source_index": 2,
+      "target_column": "claim_from",
+      "data_type": "string",
+      "length": 13,
+      "nullable": true
+    },
+    {
+      "source_header": "CLAIM TO",
+      "source_index": 3,
+      "target_column": "claim_to",
+      "data_type": "string",
+      "length": 13,
+      "nullable": true
+    },
+    {
+      "source_header": "REASON CODE",
+      "source_index": 4,
+      "target_column": "reason_code",
+      "data_type": "string",
+      "length": 13,
+      "nullable": true
+    },
+    {
+      "source_header": "REASON NAME",
+      "source_index": 5,
+      "target_column": "reason_name",
+      "data_type": "string",
+      "length": 100,
+      "nullable": true
+    },
+    {
+      "source_header": "CARD NBR",
+      "source_index": 6,
+      "target_column": "card_nbr",
+      "data_type": "string",
+      "length": 21,
+      "nullable": true
+    },
+    {
+      "source_header": "ACCOUNT NUMBER",
+      "source_index": 7,
+      "target_column": "account_number",
+      "data_type": "string",
+      "length": 24,
+      "nullable": true
+    },
+    {
+      "source_header": "RECEIPT NO",
+      "source_index": 8,
+      "target_column": "receipt_no",
+      "data_type": "string",
+      "length": 14,
+      "nullable": true
+    },
+    {
+      "source_header": "TXN DATE",
+      "source_index": 9,
+      "target_column": "txn_date",
+      "data_type": "date",
+      "source_format": "dd/MM/yyyy",
+      "nullable": true
+    },
+    {
+      "source_header": "TXN TIME",
+      "source_index": 10,
+      "target_column": "txn_time",
+      "data_type": "time",
+      "source_format": "HH:mm:ss",
+      "nullable": true
+    },
+    {
+      "source_header": "TXN AMOUNT",
+      "source_index": 11,
+      "target_column": "txn_amount",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "ISSUER",
+      "source_index": 12,
+      "target_column": "issuer",
+      "data_type": "string",
+      "length": 13,
+      "nullable": true
+    },
+    {
+      "source_header": "ACQUIRER",
+      "source_index": 13,
+      "target_column": "acquirer",
+      "data_type": "string",
+      "length": 13,
+      "nullable": true
+    },
+    {
+      "source_header": "BENEFICIARY",
+      "source_index": 14,
+      "target_column": "beneficiary",
+      "data_type": "string",
+      "length": 13,
+      "nullable": true
+    },
+    {
+      "source_header": "TERMINAL ID",
+      "source_index": 15,
+      "target_column": "terminal_id",
+      "data_type": "string",
+      "length": 16,
+      "nullable": true
+    },
+    {
+      "source_header": "BENEFICIARY ACCOUNT",
+      "source_index": 16,
+      "target_column": "beneficiary_account",
+      "data_type": "string",
+      "length": 24,
+      "nullable": true
+    },
+    {
+      "source_header": "AMOUNT CLAIM",
+      "source_index": 17,
+      "target_column": "amount_claim",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "ACQUIRER FEE",
+      "source_index": 18,
+      "target_column": "acquirer_fee",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "BENEFICIARY FEE",
+      "source_index": 19,
+      "target_column": "beneficiary_fee",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "SWITCHING FEE",
+      "source_index": 20,
+      "target_column": "switching_fee",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "REQUESTOR PENALTY",
+      "source_index": 21,
+      "target_column": "requestor_penalty",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "RESPONDER PENALTY",
+      "source_index": 22,
+      "target_column": "responder_penalty",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "NOMINAL CLAIM",
+      "source_index": 23,
+      "target_column": "nominal_claim",
+      "data_type": "decimal",
+      "precision": 22,
+      "scale": 2,
+      "nullable": true
+    },
+    {
+      "source_header": "SETTLEMENT",
+      "source_index": 24,
+      "target_column": "settlement",
+      "data_type": "string",
+      "length": 20,
+      "nullable": true
+    },
+    {
+      "source_header": "STATUS CLAIM",
+      "source_index": 25,
+      "target_column": "status_claim",
+      "data_type": "string",
+      "length": 64,
+      "nullable": true
+    }
+  ]
+}

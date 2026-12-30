@@ -119,6 +119,18 @@ Index yang disebut oleh `source_joiner` sudah dikonsumsi oleh kolom tersebut
 dan tidak boleh mempunyai `column_mapping` tersendiri. Mapping berikutnya pada
 contoh dimulai dari `source_index: 12`.
 
+Untuk kolom string dengan jumlah kata bervariasi, gunakan
+`"source_joiner": "auto"` pada mapping whitespace berbasis index. Parser
+menggabungkan kata dengan satu spasi sampai token pertama yang cocok dengan
+kolom berikutnya. Pilih pola pembatas yang jelas, misalnya nominal dengan
+dua angka desimal setelah nama bank. Jika kolom auto terakhir, seluruh sisa
+baris digabungkan. Dua kolom auto tidak boleh bersebelahan.
+
+Pada `BILATERAL_NETTING_ANTAR_BANK`, index 2 menjadi `nama_bank` dan
+index 3–6 adalah empat nominal. Tabel yang sudah ada tidak diubah otomatis.
+Pastikan kapasitas nama_bank cukup dan kolom lama nama_bank_2 sampai nama_bank_4
+boleh kosong. Data lama tidak digabungkan secara otomatis.
+
 Respons berhasil:
 
 ```json

@@ -56,6 +56,13 @@ func (uc *ParseFileUseCase) Execute(ctx context.Context, command ParseCommand) (
 	if err != nil {
 		return summary, err
 	}
+	if parseRule.HasHeader && hasSourceHeaders(command.Columns) {
+		for _, column := range command.Columns {
+			if autoJoin(column) {
+				return summary, fmt.Errorf("source_joiner auto requires index-based whitespace mapping")
+			}
+		}
+	}
 	if strings.TrimSpace(parseRule.Delimiter) != "" {
 		for _, column := range command.Columns {
 			if strings.TrimSpace(column.SourceJoiner) != "" {
@@ -280,6 +287,21 @@ func validateCommand(command ParseCommand) error {
 		seen[strings.ToLower(column.TargetColumn)] = struct{}{}
 	}
 	for _, column := range command.Columns {
+		if autoJoin(column) {
+			var next *port.ColumnMapping
+			for i := range command.Columns {
+				c := &command.Columns[i]
+				if c.SourceIndex == nil {
+					return fmt.Errorf("source_joiner auto requires source_index on all columns")
+				}
+				if *c.SourceIndex > *column.SourceIndex && (next == nil || *c.SourceIndex < *next.SourceIndex) {
+					next = c
+				}
+			}
+			if next != nil && autoJoin(*next) {
+				return fmt.Errorf("adjacent source_joiner auto columns %s and %s have no boundary", column.TargetColumn, next.TargetColumn)
+			}
+		}
 		joinIndex, joins, _ := sourceJoinIndex(column)
 		if !joins {
 			continue
@@ -291,6 +313,10 @@ func validateCommand(command ParseCommand) error {
 	return nil
 }
 
+func autoJoin(column port.ColumnMapping) bool {
+	return strings.EqualFold(strings.TrimSpace(column.SourceJoiner), "auto")
+}
+
 func sourceJoinIndex(column port.ColumnMapping) (int, bool, error) {
 	raw := strings.TrimSpace(column.SourceJoiner)
 	if raw == "" {
@@ -298,6 +324,12 @@ func sourceJoinIndex(column port.ColumnMapping) (int, bool, error) {
 	}
 	if column.SourceIndex == nil {
 		return 0, false, fmt.Errorf("source_index is required when source_joiner is set for %s", column.TargetColumn)
+	}
+	if autoJoin(column) {
+		if !strings.EqualFold(column.DataType, "string") {
+			return 0, false, fmt.Errorf("source_joiner auto requires string data_type for %s", column.TargetColumn)
+		}
+		return 0, false, nil
 	}
 	index, err := strconv.Atoi(raw)
 	if err != nil || index < 0 {
@@ -430,7 +462,7 @@ func mapWhitespaceValues(tokens []string, columns []port.ColumnMapping) (map[str
 	}
 
 	result := make(map[string]interface{}, len(ordered))
-	firstValue, firstConsumed, firstMatches := matchWhitespaceTokens(tokens, 0, ordered[0])
+	firstValue, firstConsumed, firstMatches := matchWhitespaceField(tokens, 0, ordered)
 	if !firstMatches {
 		return nil, false, nil
 	}
@@ -442,7 +474,7 @@ func mapWhitespaceValues(tokens []string, columns []port.ColumnMapping) (map[str
 		matched := false
 
 		for tokenIndex < len(tokens) {
-			value, consumed, matches := matchWhitespaceTokens(tokens, tokenIndex, column)
+			value, consumed, matches := matchWhitespaceField(tokens, tokenIndex, ordered[columnIndex:])
 			if matches {
 				result[column.TargetColumn] = value
 				tokenIndex += consumed
@@ -457,6 +489,10 @@ func mapWhitespaceValues(tokens []string, columns []port.ColumnMapping) (map[str
 				result[column.TargetColumn] = nil
 				matched = true
 				break
+			}
+			// Never silently drop leading words from an invalid joined value.
+			if autoJoin(column) {
+				return nil, true, fmt.Errorf("invalid joined field %s", column.TargetColumn)
 			}
 			tokenIndex++
 		}
@@ -475,12 +511,34 @@ func mapWhitespaceValues(tokens []string, columns []port.ColumnMapping) (map[str
 }
 
 func matchesAnyWhitespaceColumn(tokens []string, tokenIndex int, columns []port.ColumnMapping) bool {
-	for _, column := range columns {
-		if _, _, matches := matchWhitespaceTokens(tokens, tokenIndex, column); matches {
+	for i := range columns {
+		if _, _, matches := matchWhitespaceField(tokens, tokenIndex, columns[i:]); matches {
 			return true
 		}
 	}
 	return false
+}
+
+func matchWhitespaceField(tokens []string, start int, columns []port.ColumnMapping) (interface{}, int, bool) {
+	column := columns[0]
+	if !autoJoin(column) {
+		return matchWhitespaceTokens(tokens, start, column)
+	}
+	end := len(tokens)
+	if len(columns) > 1 {
+		for i := start; i < len(tokens); i++ {
+			if _, _, ok := matchWhitespaceTokens(tokens, i, columns[1]); ok {
+				end = i
+				break
+			}
+		}
+	}
+	if end == start {
+		return nil, 0, false
+	}
+	raw := strings.Join(tokens[start:end], " ")
+	value, ok := matchWhitespaceToken(raw, column)
+	return value, end - start, ok
 }
 
 func matchWhitespaceTokens(tokens []string, tokenIndex int, column port.ColumnMapping) (interface{}, int, bool) {
