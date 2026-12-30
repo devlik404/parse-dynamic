@@ -5,6 +5,7 @@ Untuk memahami tujuan job dan memeriksa hasil laporan, baca
 
 | Kebutuhan | Bagian |
 | --- | --- |
+| Merilis versi, membuat LogActivity, atau memulihkan versi lama | [SOP deploy dan rollback](SOP-DEPLOY-ROLLBACK.md) |
 | Menyiapkan server baru | [Build offline di Windows](#build-offline-di-windows) |
 | Menghubungkan SQL Server | [Konfigurasi koneksi](#konfigurasi-koneksi) |
 | Menambah laporan ke antrean otomatis | [Konfigurasi worker](#konfigurasi-worker) |

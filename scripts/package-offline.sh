@@ -5,7 +5,9 @@ root=$PWD
 stage=$(mktemp -d)
 src="$stage/parse-dynamic"
 mkdir -p "$src/config/rules" "$root/dist"
-cp go.mod go.sum README.md README-TEKNIS.md .env.example "$src/"
+cp go.mod go.sum README.md README-TEKNIS.md SOP-DEPLOY-ROLLBACK.md .env.example "$src/"
+mkdir -p "$src/scripts"
+cp scripts/create-logactivity.sql "$src/scripts/"
 cp config/rules/*.json "$src/config/rules/"
 find cmd internal pkg -type f -name '*.go' -exec sh -c '
   dest=$1

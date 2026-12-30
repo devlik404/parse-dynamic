@@ -9,6 +9,9 @@ Untuk instalasi, konfigurasi, dan penanganan error, buka
 [panduan teknis](README-TEKNIS.md). Untuk membuat paket aplikasi, langsung ke
 [build offline di Windows](README-TEKNIS.md#build-offline-di-windows).
 
+Untuk menjalankan laporan baru atau menangani kegagalan rilis, ikuti
+[SOP deploy, LogActivity, dan rollback](SOP-DEPLOY-ROLLBACK.md).
+
 ## Bagaimana laporan diproses?
 
 1. **File tersedia.** Proses transfer menyimpan laporan ke folder server.
